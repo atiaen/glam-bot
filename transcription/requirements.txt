@@ -1,0 +1,25 @@
+# transcription/requirements.txt
+
+# Core API framework
+fastapi==0.111.0
+uvicorn[standard]==0.30.1
+
+# HTTP client
+httpx==0.27.0
+
+# YouTube audio download (fallback only — used when captions unavailable)
+yt-dlp==2024.5.27
+
+# YouTube transcript/caption fetching (primary method)
+# WHY: Fetches YouTube's own caption files — same request a browser makes
+# when you click subtitles. Never blocked by YouTube, instant, no audio download.
+youtube-transcript-api==0.6.2
+
+# faster-whisper (fallback transcription when captions unavailable)
+faster-whisper==1.0.3
+
+# Audio processing — required by yt-dlp fallback
+ffmpeg-python==0.2.0
+
+# Data validation
+pydantic==2.7.1

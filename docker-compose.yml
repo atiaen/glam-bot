@@ -1,0 +1,86 @@
+# ── docker-compose.yml ──────────────────────────────────────────────────────
+# CHANGED: Added env_file: .env to every service that needs secrets.
+# Without env_file, Docker Compose only reads .env for variable substitution
+# in the compose file itself — it does NOT automatically inject those vars
+# into the containers. env_file explicitly loads the file into each container.
+
+services:
+
+  transcription:
+    build:
+      context: ./transcription
+      dockerfile: Dockerfile
+    container_name: glam-guide-transcription
+    env_file: .env
+    expose:
+      - "8000"
+    environment:
+      - WHISPER_MODEL=small
+    volumes:
+      - whisper-cache:/root/.cache/whisper
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  expo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: glam-guide-expo
+    expose:
+      - "19006"
+    environment:
+      - NODE_ENV=development
+      - EXPO_DEVTOOLS_LISTEN_ADDRESS=0.0.0.0
+      - PORT=19006
+      - EXPO_NO_TELEMETRY=1
+      - EXPO_OFFLINE=1
+    volumes:
+      - .:/app
+      - /app/node_modules
+    command: npx expo start --web --non-interactive --port 19006
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:19006"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 60s
+
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: glam-guide-server
+    env_file: .env
+    ports:
+      - "8081:8081"
+    environment:
+      - TRANSCRIPTION_URL=http://transcription:8000
+    depends_on:
+      expo:
+        condition: service_healthy
+      transcription:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8081/health"]
+      interval: 8s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: glam-guide-ngrok
+    env_file: .env
+    depends_on:
+      server:
+        condition: service_healthy
+    command: http server:8081
+    ports:
+      - "4040:4040"
+
+volumes:
+  whisper-cache:

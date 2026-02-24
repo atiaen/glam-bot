@@ -1,0 +1,37 @@
+# ── .dockerignore ────────────────────────────────────────────────────────────
+# Excluded from the Docker build context for the ROOT Dockerfile (expo app).
+# Most important: node_modules and transcription/ folder.
+#
+# transcription/ is excluded because:
+#   - It has its own Dockerfile and build context
+#   - Its requirements.txt was confusing Docker's cache key for the expo build
+#   - Python files have no place in the Node/Expo container
+# ─────────────────────────────────────────────────────────────────────────────
+
+node_modules
+.expo
+dist
+web-build
+npm-debug.log*
+
+# Python transcription service — has its own separate build context
+transcription/
+
+# Server — also has its own build context
+server/
+
+# Never bake secrets into the image
+.env
+.env.local
+.env.*.local
+
+# Git
+.git
+.gitignore
+
+# macOS
+.DS_Store
+
+# Editor
+.vscode
+.idea

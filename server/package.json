@@ -1,0 +1,13 @@
+{
+  "name": "glam-guide-server",
+  "version": "1.0.0",
+  "description": "Unified Express server — Anthropic proxy + Expo reverse proxy",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.19.2"
+  }
+}

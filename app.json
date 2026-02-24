@@ -1,0 +1,41 @@
+{
+  "expo": {
+    "name": "Glam Guide",
+    "slug": "glam-guide",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "glamguide",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#FFF8FA"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Glam Guide uses your camera so you can follow makeup steps while looking at yourself.",
+        "NSMicrophoneUsageDescription": "Microphone access may be used for voice input in future updates."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#FFF8FA"
+      },
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Glam Guide uses your camera so you can follow makeup steps while looking at yourself."
+        }
+      ]
+    ]
+  }
+}
