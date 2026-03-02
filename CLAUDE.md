@@ -1,95 +1,130 @@
 # Glam Guide — AI Makeup Assistant
 
 ## Overview
+AI-powered makeup coaching app. User describes or finds a look → app generates a personalised step-by-step guide → user follows along with live camera.
 
-A React Native (Expo) mobile app that uses your camera and Claude AI to provide personalized, step-by-step makeup guidance.
+Feature detection runs locally on your PC's GPU via Ollama (free).
+Guide generation uses Claude API (paid, ~$0.01/guide).
+YouTube tutorial transcription uses Whisper + Claude (~$0.02/video).
 
 ---
 
 ## Tech Stack
 
-| Layer | Tool | Version |
+| Layer | Tool | Notes |
 |---|---|---|
-| Framework | React Native + Expo | SDK 51+ |
-| Routing | Expo Router | v3 |
-| Camera | expo-camera | latest |
-| AI | Anthropic Claude API | claude-sonnet-4-6 |
-| Styling | StyleSheet (RN native) | — |
-| Language | TypeScript + JSX | — |
+| Frontend | React Native + Expo Router | Web-first via Docker |
+| Camera | getUserMedia (web) | Browser camera for live mirror |
+| AI — Cloud | Claude claude-sonnet-4-6 | Guide generation + transcript parsing |
+| AI — Local | Ollama llama3.2-vision | Face feature detection, runs on PC GPU |
+| Transcription | faster-whisper + youtube-transcript-api | YouTube tutorial → guide |
+| Backend | Express (Node) | API proxy on port 8081 |
+| Python service | FastAPI | YouTube search + Whisper transcription |
+| Infrastructure | Docker Compose + ngrok | 4 services, one HTTPS tunnel |
+| Hardware (v2) | Raspberry Pi 3B + Camera Module 2 | Background face capture |
+
+---
+
+## Services Architecture
+
+```
+phone/browser
+    ↓ https://xxxx.ngrok-free.app
+ngrok (tunnel)
+    ↓
+server:8081 (Express)
+    ├── POST /api/analyse-face      → Ollama on PC (host.docker.internal:11434)
+    ├── POST /api/generate-guide    → Anthropic API
+    ├── POST /api/search-tutorials  → transcription:8000/search
+    ├── POST /api/transcribe        → transcription:8000/transcribe
+    └── *                           → expo:19006 (UI)
+
+transcription:8000 (FastAPI/Python)
+    ├── POST /search                → YouTube Data API
+    └── POST /transcribe            → youtube-transcript-api → faster-whisper → Claude
+```
 
 ---
 
 ## Prerequisites
 
-- Node.js 18+
-- Expo CLI: `npm install -g expo-cli`
-- EAS CLI (for builds): `npm install -g eas-cli`
-- Expo Go app on your phone (iOS or Android)
-- Anthropic API key → https://console.anthropic.com
+- Docker Desktop (https://www.docker.com/products/docker-desktop)
+- ngrok account + authtoken (https://dashboard.ngrok.com)
+- Anthropic API key (https://console.anthropic.com)
+- YouTube Data API key (https://console.cloud.google.com)
+- Ollama installed on PC (https://ollama.com/download/windows)
+
+---
+
+## Environment Variables
+
+Copy `.env.example` to `.env` and fill in all values:
+
+```
+ANTHROPIC_API_KEY=sk-ant-...
+YOUTUBE_API_KEY=AIza...
+NGROK_AUTHTOKEN=2abc...
+OLLAMA_URL=http://host.docker.internal:11434
+OLLAMA_MODEL=llama3.2-vision
+PI_SECRET=your_random_32char_string
+```
+
+**Security rules:**
+- NEVER commit `.env` — it's in `.gitignore`
+- Only commit `.env.example` with placeholder values
+- If a key leaks: revoke it immediately at the provider console
+- `PI_SECRET` — generate with `openssl rand -hex 32`
+- `OLLAMA_URL` uses `host.docker.internal` so Docker containers can reach Ollama on your PC
+
+---
+
+## Ollama Setup (one-time)
+
+Ollama runs as a Docker service — no Windows installation needed.
+The model is pulled automatically on first `docker compose up`.
+
+```bash
+# Verify NVIDIA Container Toolkit is working
+docker run --rm --gpus all nvidia/cuda:11.6.2-base-ubuntu20.04 nvidia-smi
+
+# If that shows your GPU, you're ready. Just run:
+docker compose up --build
+
+# Check Ollama pulled the model successfully
+docker compose logs ollama | grep "llama3.2-vision"
+
+# Manually trigger a pull if needed
+docker compose exec ollama ollama pull llama3.2-vision
+```
+
+**First startup note:** The ollama service pulls llama3.2-vision (~7GB) on first run.
+The server service won't start until Ollama is healthy (model ready).
+This is intentional — `depends_on: ollama: condition: service_healthy`.
 
 ---
 
 ## Getting Started
 
-### Option A — Docker (recommended, no local Node/npm needed)
-
-> **What this does:** Runs the full app + ngrok tunnel in containers. One command, publicly accessible URL, nothing installed on your machine.
-
-#### 1. Set up environment variables
 ```bash
+# 1. Clone and enter project
+cd glam-guide
+
+# 2. Set up environment
 cp .env.example .env
-```
-Open `.env` and fill in both values:
-```
-EXPO_PUBLIC_ANTHROPIC_API_KEY=your_anthropic_key_here
-NGROK_AUTHTOKEN=your_ngrok_authtoken_here
-```
-> ⚠️ See **Environment Variable Security** section before committing anything.
+# Edit .env with your keys
 
-#### 2. Start everything
-```bash
-docker compose up --build
-```
-First run takes ~2 minutes (downloads base image, installs deps). Subsequent starts are fast.
+# 3. Start all services
+DOCKER_BUILDKIT=0 docker compose up --build
 
-#### 3. Get your public URL
-Once both containers are running, open the ngrok inspector:
-```
-http://localhost:4040
-```
-You'll see a public `https://xxxx.ngrok-free.app` URL. Open that on any device — your phone, a friend's browser, anywhere.
+# 4. Get your ngrok URL
+open http://localhost:4040
 
-#### 4. Stop everything
-```bash
+# 5. Stop everything
 docker compose down
 ```
 
-#### Rebuilding after package.json changes
-```bash
-docker compose up --build
-```
-Only needed when you add/remove npm packages. For code changes, the volume mount handles live reload automatically.
-
----
-
-### Option B — Local development (requires Node 18+)
-
-#### 1. Install dependencies
-```bash
-npm install
-```
-
-#### 2. Set up environment variables
-```bash
-cp .env.example .env
-# Fill in EXPO_PUBLIC_ANTHROPIC_API_KEY
-```
-
-#### 3. Start the development server
-```bash
-npx expo start
-```
-Scan the QR code with **Expo Go** (iOS) or the Camera app (Android).
+**First build takes ~10 minutes** — PyTorch + faster-whisper is large.
+Subsequent starts are fast (cached layers + whisper-cache volume).
 
 ---
 
@@ -97,119 +132,123 @@ Scan the QR code with **Expo Go** (iOS) or the Camera app (Android).
 
 ```
 glam-guide/
-├── app/                        # Expo Router — screens are files
-│   ├── (tabs)/
-│   │   └── index.tsx           # Home screen
-│   ├── session/
-│   │   └── index.tsx           # Active makeup session
-│   └── _layout.tsx             # Root layout
+├── app/                          # Expo Router screens
+│   ├── _layout.tsx
+│   ├── index.tsx                 # Home — Start a Look + Find Tutorial buttons
+│   ├── session.tsx               # Active makeup session with camera
+│   └── tutorial.tsx              # YouTube tutorial search + transcription
 ├── components/
-│   ├── Camera/
-│   │   ├── CameraView.tsx      # Live camera feed
-│   │   └── CameraOverlay.tsx   # Step text overlaid on camera
 │   ├── Guide/
-│   │   ├── LookSelector.tsx    # "What look are you going for?" UI
-│   │   └── StepGuide.tsx       # Step card with next/prev
+│   │   ├── LookSelector.tsx      # Look description input
+│   │   └── StepGuide.tsx         # Step-by-step guide renderer
 │   └── UI/
 │       ├── Button.tsx
 │       └── ProgressBar.tsx
 ├── services/
-│   ├── claude.ts               # All Anthropic API calls
-│   └── session.ts              # Session state helpers
+│   ├── claude.ts                 # Claude API calls
+│   ├── transcription.ts          # YouTube search + transcribe API calls
+│   └── ollama.ts                 # Face analysis via Ollama
 ├── hooks/
-│   ├── useCamera.ts            # Camera permissions + ref
-│   └── useGuide.ts             # Step state, navigation logic
+│   ├── useCamera.ts
+│   └── useGuide.ts
 ├── constants/
-│   └── prompts.ts              # System prompts for Claude
-├── .env                        # 🔴 NEVER commit — local only
-├── .env.example                # ✅ Safe to commit — no real values
-└── .gitignore
+│   └── prompts.ts
+├── server/                       # Express proxy server
+│   ├── index.js                  # All API routes
+│   ├── package.json
+│   └── Dockerfile
+├── transcription/                # Python FastAPI service
+│   ├── main.py
+│   ├── models.py
+│   ├── requirements.txt
+│   ├── Dockerfile
+│   └── services/
+│       ├── search.py             # YouTube Data API
+│       ├── transcribe.py         # youtube-transcript-api + faster-whisper
+│       └── parse.py              # Claude transcript parser
+├── docker-compose.yml
+├── .env                          # 🔴 NEVER commit
+├── .env.example                  # ✅ Safe to commit
+└── CLAUDE.md
 ```
 
 ---
 
-## Environment Variable Security
+## API Routes
 
-### Why this matters
-Your Anthropic API key grants billing access. If it leaks to GitHub, bots scan for it within minutes and can rack up charges.
-
-### Rules
-1. **Never commit `.env`** — it's in `.gitignore` already
-2. **Only commit `.env.example`** — with placeholder values, no real keys
-3. **`EXPO_PUBLIC_` prefix** — required by Expo for vars accessible in the app bundle
-4. **`NGROK_AUTHTOKEN`** — does NOT need the `EXPO_PUBLIC_` prefix. It's only read by the ngrok Docker container, never bundled into the app
-5. **For production builds** — set env vars in the EAS dashboard, not in files
-
-### If you accidentally commit a key
-1. Immediately revoke it at https://console.anthropic.com → API Keys
-2. Generate a new key
-3. Run `git filter-repo` or use GitHub's secret scanning alert to purge history
-
-### .gitignore entries to verify are present
-```
-.env
-.env.local
-.env*.local
-```
+| Method | Route | Handler | Cost |
+|---|---|---|---|
+| POST | /api/analyse-face | Ollama llama3.2-vision | Free (local GPU) |
+| POST | /api/generate-guide | Anthropic Claude | ~$0.011/call |
+| POST | /api/search-tutorials | YouTube Data API | Free (quota) |
+| POST | /api/transcribe | Whisper + Claude | ~$0.021/call |
 
 ---
 
-## Key Scripts
+## Raspberry Pi Integration (Session 2 — hardware pending)
 
-### Docker (no local Node needed)
+**Hardware:** Pi 3B + Camera Module 2
+**OS:** Raspberry Pi OS Lite (32-bit)
+**Role:** Background face capture → POST to /api/analyse-face
+
+Pi sends:
+```json
+POST /api/analyse-face
+Headers: { "X-Pi-Token": "your_PI_SECRET" }
+Body: { "image": "<base64 jpeg>", "source": "pi" }
+```
+
+Server validates `X-Pi-Token` against `PI_SECRET` env var.
+Browser camera stays active for live mirror.
+Pi camera runs in background every 3 seconds for feature updates.
+
+---
+
+## Testing /api/analyse-face Without Pi
+
+While waiting for Pi hardware, test with a photo from your machine:
+
 ```bash
-docker compose up --build      # First run / after package.json changes
-docker compose up              # Normal start (uses cached image)
-docker compose down            # Stop and remove containers
-docker compose logs -f app     # Stream app logs
-docker compose logs -f ngrok   # Stream ngrok logs
-docker compose ps              # Check container status
+# Encode a photo as base64 and POST it
+base64 -w 0 your-photo.jpg > /tmp/img.b64
+curl -X POST http://localhost:8081/api/analyse-face \
+  -H "Content-Type: application/json" \
+  -d "{\"image\": \"$(cat /tmp/img.b64)\", \"source\": \"browser\"}"
 ```
 
-### Local (requires Node 18+)
+---
+
+## Useful Commands
+
 ```bash
-npx expo start          # Start dev server
-npx expo start --ios    # iOS simulator (requires Xcode)
-npx expo start --android # Android emulator
-eas build               # Production build via Expo cloud
+# Check all container status
+docker compose ps
+
+# Stream logs for a specific service
+docker compose logs -f server
+docker compose logs -f transcription
+
+# Check Ollama is reachable from inside server container
+docker compose exec server wget -qO- http://host.docker.internal:11434/api/tags
+
+# Check env vars are loaded in server container
+docker compose exec server env | grep -E "ANTHROPIC|OLLAMA|PI_SECRET"
+
+# Restart single service without full rebuild
+docker compose restart server
+
+# Full clean rebuild
+docker compose down
+DOCKER_BUILDKIT=0 docker compose up --build
 ```
 
 ---
 
-## Claude API Usage
+## Cost Summary
 
-All Claude calls live in `services/claude.ts`. The app uses:
-- **Model**: `claude-sonnet-4-6` — best balance of speed and quality for real-time coaching
-- **Max tokens**: 1024 per response (enough for a full step-by-step guide)
-- **System prompt**: Defined in `constants/prompts.ts` — controls Claude's persona as a makeup coach
-
----
-
-## V1 Feature Scope
-
-- [x] Camera permissions + live feed
-- [x] Look selection prompt (text input)
-- [x] Claude generates step-by-step guide
-- [x] Step navigation (Next / Previous)
-- [x] Progress indicator
-
-## V2 Planned Features
-
-- [ ] Voice input for look selection
-- [ ] AR face overlay (MediaPipe or Vision Camera)
-- [ ] YouTube URL → transcript → guide extraction
-- [ ] Saved looks history
-- [ ] Product recommendations
-
----
-
-## Architecture Decisions
-
-**Why Expo over bare React Native?**
-Zero native config to start. Camera, permissions, and routing all work out of the box. Can eject to bare workflow later if needed for advanced AR.
-
-**Why Expo Router?**
-File-based routing (like Next.js). Easier to reason about, supports deep linking automatically.
-
-**Why Claude Sonnet over Haiku?**
-Makeup guidance needs nuance — understanding look descriptions, skin tone considerations, technique explanations. Sonnet gives significantly better quality for this use case vs the speed/cost saving from Haiku which matters more for trivial tasks.
+| Service | Cost | Limit |
+|---|---|---|
+| Anthropic ($300 credit) | ~$0.011/guide, ~$0.021/transcription | ~14,000 transcriptions |
+| YouTube Data API | Free | ~95 searches/day |
+| Ollama (face analysis) | Free | Unlimited (local GPU) |
+| ngrok (free tier) | Free | 1 tunnel, resets daily |

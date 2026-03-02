@@ -1,10 +1,38 @@
 # ── docker-compose.yml ──────────────────────────────────────────────────────
-# CHANGED: Added env_file: .env to every service that needs secrets.
-# Without env_file, Docker Compose only reads .env for variable substitution
-# in the compose file itself — it does NOT automatically inject those vars
-# into the containers. env_file explicitly loads the file into each container.
+# CHANGED: Added Ollama as a Docker service (replaces running Ollama on Windows)
+#   - Runs llama3.2-vision on your NVIDIA GPU inside Docker
+#   - Other services reach it via http://ollama:11434 (internal network)
+#   - Models persist in ollama-models volume — no re-download on restart
 
 services:
+
+  ollama:
+    image: ollama/ollama
+    container_name: glam-guide-ollama
+    expose:
+      - "11434"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - ollama-models:/root/.ollama
+    # Pull the vision model on startup if not already downloaded
+    # entrypoint waits for Ollama to be ready then pulls llama3.2-vision
+    entrypoint: >
+      sh -c "ollama serve &
+             sleep 5 &&
+             ollama pull llama3.2-vision &&
+             wait"
+    healthcheck:
+      test: ["CMD", "sh", "-c", "ollama list | grep llama3.2-vision"]
+      interval: 30s
+      timeout: 15s
+      retries: 10
+      start_period: 300s  # Model pull can take a while on first run (~7GB)
 
   transcription:
     build:
@@ -59,10 +87,13 @@ services:
       - "8081:8081"
     environment:
       - TRANSCRIPTION_URL=http://transcription:8000
+      - OLLAMA_URL=http://ollama:11434
     depends_on:
       expo:
         condition: service_healthy
       transcription:
+        condition: service_healthy
+      ollama:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8081/health"]
@@ -84,3 +115,4 @@ services:
 
 volumes:
   whisper-cache:
+  ollama-models:  # Persists downloaded models — llama3.2-vision won't re-download on restart

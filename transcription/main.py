@@ -1,12 +1,4 @@
 # transcription/main.py
-# FastAPI service with two responsibilities:
-#   POST /search   — searches YouTube for tutorials matching a user prompt
-#   POST /transcribe — downloads audio, transcribes with Whisper, parses with Claude
-#
-# Why FastAPI over Flask:
-#   - Async support out of the box (Whisper + yt-dlp are slow — async prevents blocking)
-#   - Pydantic models for automatic request/response validation
-#   - Auto-generated /docs page so you can test endpoints without a frontend
 
 import os
 import logging
@@ -14,10 +6,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
-from models import (
-    SearchRequest, SearchResponse,
-    TranscribeRequest, TranscribeResponse,
-)
+from models import SearchRequest, SearchResponse, TranscribeRequest, TranscribeResponse
 from services.search import search_youtube
 from services.transcribe import transcribe_video
 from services.parse import parse_transcript_to_guide
@@ -28,11 +17,15 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Validate required env vars on startup so errors are obvious immediately
-    required = ["ANTHROPIC_API_KEY", "YOUTUBE_API_KEY"]
-    missing = [k for k in required if not os.getenv(k)]
-    if missing:
-        logger.warning(f"Missing env vars: {missing}. Some features will fail.")
+    # Print env var status on startup so missing keys are immediately obvious
+    anthropic_key = os.getenv("ANTHROPIC_API_KEY")
+    youtube_key = os.getenv("YOUTUBE_API_KEY")
+
+    logger.info("=== Glam Guide Transcription Service ===")
+    logger.info(f"ANTHROPIC_API_KEY: {'✓ set' if anthropic_key else '✗ MISSING — guide parsing will fail'}")
+    logger.info(f"YOUTUBE_API_KEY:   {'✓ set' if youtube_key else '✗ MISSING — search will fail'}")
+    logger.info(f"WHISPER_MODEL:     {os.getenv('WHISPER_MODEL', 'small')}")
+    logger.info("========================================")
     yield
 
 
@@ -43,10 +36,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Allow requests from the Express server and Expo app
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Tightened in production via env var
+    allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -59,13 +51,8 @@ async def health():
 
 @app.post("/search", response_model=SearchResponse)
 async def search(request: SearchRequest):
-    """
-    Accepts a natural language prompt from the user
-    (e.g. "glass skin tutorial for warm undertones")
-    and returns a list of matching YouTube videos.
-    """
     try:
-        logger.info(f"Searching YouTube for: {request.prompt}")
+        logger.info(f"Searching YouTube: {request.prompt}")
         results = await search_youtube(
             prompt=request.prompt,
             user_profile=request.user_profile,
@@ -79,19 +66,14 @@ async def search(request: SearchRequest):
 
 @app.post("/transcribe", response_model=TranscribeResponse)
 async def transcribe(request: TranscribeRequest):
-    """
-    Accepts a YouTube URL + user facial profile.
-    Downloads audio → transcribes with Whisper → parses with Claude.
-    Returns a structured makeup guide personalised to the user's features.
-    """
     try:
         logger.info(f"Transcribing: {request.youtube_url}")
 
-        # Step 1: Download audio and transcribe
+        # Stage 1: captions, Stage 2: Whisper fallback
         transcript = await transcribe_video(request.youtube_url)
-        logger.info(f"Transcript length: {len(transcript)} chars")
+        logger.info(f"Transcript ready — {len(transcript)} chars")
 
-        # Step 2: Parse transcript into structured guide with Claude
+        # Parse transcript into structured guide with Claude
         guide = await parse_transcript_to_guide(
             transcript=transcript,
             user_profile=request.user_profile,

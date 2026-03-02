@@ -15,7 +15,7 @@ import { Button } from '../UI/Button';
 // Quick-pick suggestions so beginners aren't staring at a blank input
 const LOOK_SUGGESTIONS = [
   'Natural no-makeup look',
-  'Soft glam for a date',
+  'Soft glam for an outing',
   'Bold red lip, minimal eyes',
   'Smoky eye',
   'Fresh dewy skin',
