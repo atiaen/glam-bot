@@ -6,6 +6,7 @@
 
 import { useState, useCallback } from 'react';
 import { generateMakeupGuide, MakeupGuide } from '../services/claude';
+import type { FacialFeatures } from '../services/ollama';
 
 type GuideStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -15,13 +16,20 @@ export function useGuide() {
   const [status, setStatus] = useState<GuideStatus>('idle');
   const [error, setError] = useState<string | null>(null);
 
-  const startGuide = useCallback(async (lookDescription: string) => {
+  const startGuide = useCallback(async (lookDescription: string, features?: FacialFeatures | null) => {
     setStatus('loading');
     setError(null);
     setCurrentStep(0);
 
     try {
-      const result = await generateMakeupGuide(lookDescription);
+      // Append facial features so Claude can personalise the guide
+      let fullDescription = lookDescription;
+      if (features) {
+        fullDescription +=
+          `\n\nMy features: ${features.skinTone} skin tone, ${features.undertone} undertone, ` +
+          `${features.eyeShape} eye shape, ${features.faceShape} face shape, ${features.skinType} skin.`;
+      }
+      const result = await generateMakeupGuide(fullDescription);
       setGuide(result);
       setStatus('ready');
     } catch (err) {

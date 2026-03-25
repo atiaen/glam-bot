@@ -1,18 +1,15 @@
 // app/session.tsx
 // CHANGED: Integrated Ollama face analysis into the session flow.
+// CHANGED: Unity AR preview via @azesmway/react-native-unity (declarative approach).
 //
-// New flow:
-//   1. Camera starts (existing)
-//   2. Once camera is active, capture one frame automatically
-//   3. POST frame to /api/analyse-face → Ollama returns facial features
-//   4. Features stored in state — shown as a subtle badge on camera
-//   5. When user submits a look, features are passed to Claude
-//   6. Claude generates a personalised guide using the detected features
-//
-// Graceful degradation:
-//   If Ollama fails (not running, model not ready), features are null
-//   and guide generation continues without personalisation.
-//   User sees a warning but can still use the app.
+// Full flow:
+//   1. Camera starts (web only via getUserMedia)
+//   2. Frame captured → Ollama analyses face → features stored
+//   3. User describes a look → Claude generates personalised guide
+//   4. User follows steps; can tap "Try AR Preview" to see the look overlaid
+//   5. AR preview launches UnityView full-screen (native builds only)
+//   6. Unity receives FilterParams, renders blush + lip overlay on face mesh
+//   7. Unity sends "dismiss" → returns to guide
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
@@ -24,6 +21,9 @@ import { useGuide } from '../hooks/useGuide';
 import { LookSelector } from '../components/Guide/LookSelector';
 import { StepGuide } from '../components/Guide/StepGuide';
 import { analyseFace, captureFrameFromVideo, FacialFeatures } from '../services/ollama';
+import { UnityView, buildUnityMessage, parseUnityEvent } from '../modules/UnityBridge';
+import type { FilterParams, MonkSkinTone, Undertone, EyeShape, FaceShape } from '../constants/unityBridge';
+import type { MakeupGuide } from '../services/claude';
 
 type AnalysisStatus = 'idle' | 'analysing' | 'done' | 'failed';
 
@@ -141,6 +141,30 @@ function AnalysisBadge({
   return null;
 }
 
+// ── Map guide + features → Unity FilterParams ─────────────────────────────────
+// Builds the JSON payload sent to Unity when the user taps "Try AR Preview".
+// Uses facial features from Ollama where available; falls back to safe defaults.
+// v1: only blush + lip_colour steps are sent (as per technical brief).
+function buildFilterParams(guide: MakeupGuide, features: FacialFeatures | null): FilterParams {
+  return {
+    lookName: guide.lookName,
+    // Ollama returns free-text like "medium-deep" — pass as-is until onboarding
+    // collects a proper MST value (v2). Cast to satisfy the type for now.
+    skinTone: (features?.skinTone ?? 'MST-5') as MonkSkinTone,
+    undertone: (features?.undertone ?? 'neutral') as Undertone,
+    eyeShape: (features?.eyeShape ?? 'almond') as EyeShape,
+    faceShape: (features?.faceShape ?? 'oval') as FaceShape,
+    // Lip shape not yet detected by Ollama — default to full until onboarding
+    lipShape: 'full',
+    // v1 starter steps — neutral colours Unity can render without colour matching.
+    // Claude-parsed colour extraction is a v3 feature.
+    steps: [
+      { stepNumber: 1, product: 'blush', colour: '#E8A598', colourName: 'peach', placement: 'cheek_apples', opacity: 0.7 },
+      { stepNumber: 2, product: 'lip_colour', colour: '#C97B8A', colourName: 'warm rose', placement: 'full_lip', opacity: 0.9 },
+    ],
+  };
+}
+
 // ── Session Screen ────────────────────────────────────────────────────────────
 export default function SessionScreen() {
   const router = useRouter();
@@ -149,6 +173,11 @@ export default function SessionScreen() {
 
   const [features, setFeatures] = useState<FacialFeatures | null>(null);
   const [analysisStatus, setAnalysisStatus] = useState<AnalysisStatus>('idle');
+
+  // ── Unity preview state ────────────────────────────────────────────────────
+  const [showPreview, setShowPreview] = useState(false);
+  const [unityError, setUnityError] = useState<string | null>(null);
+  const unityRef = useRef<any>(null);
 
   // Called by WebCamera once the stream is live
   const handleCameraReady = useCallback(async (videoEl: HTMLVideoElement) => {
@@ -190,8 +219,48 @@ export default function SessionScreen() {
 
   const handleFinish = () => { reset(); router.replace('/'); };
 
+  // Send filter params to Unity once the view mounts
+  useEffect(() => {
+    if (!showPreview || !guide) return;
+    const params = buildFilterParams(guide, features);
+    unityRef.current?.postMessage('BridgeReceiver', 'OnFilterParams', buildUnityMessage(params));
+  }, [showPreview]);
+
+  // Handle messages back from Unity
+  const handleUnityMessage = useCallback((raw: string) => {
+    const event = parseUnityEvent(raw);
+    if (event.event === 'dismiss') {
+      setShowPreview(false);
+      setUnityError(null);
+    } else if (event.event === 'error') {
+      setUnityError(event.message);
+    } else if (event.event === 'face_not_detected') {
+      setUnityError('Face not detected — point your camera at your face');
+    }
+  }, []);
+
   return (
     <SafeAreaView style={styles.safe}>
+      {/* Unity AR preview — full screen overlay, native only */}
+      {showPreview && Platform.OS !== 'web' && (
+        <View style={StyleSheet.absoluteFill}>
+          <UnityView
+            ref={unityRef}
+            style={{ flex: 1 }}
+            fullScreen={true}
+            onUnityMessage={(e: any) => handleUnityMessage(e.nativeEvent.message)}
+          />
+          {unityError && (
+            <View style={styles.unityErrorBanner}>
+              <Text style={styles.unityErrorText}>{unityError}</Text>
+              <TouchableOpacity onPress={() => setShowPreview(false)}>
+                <Text style={styles.unityErrorDismiss}>Close</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </View>
+      )}
+
       <View style={styles.cameraPanel}>
         {Platform.OS === 'web' ? (
           <WebCamera onCameraReady={handleCameraReadyWithRef} />
@@ -246,11 +315,24 @@ export default function SessionScreen() {
           </View>
         )}
         {status === 'ready' && guide && activeStep && (
-          <StepGuide
-            guide={guide} activeStep={activeStep} currentStep={currentStep}
-            isFirstStep={isFirstStep} isLastStep={isLastStep} progress={progress}
-            onNext={nextStep} onPrev={prevStep} onFinish={handleFinish}
-          />
+          <>
+            <StepGuide
+              guide={guide} activeStep={activeStep} currentStep={currentStep}
+              isFirstStep={isFirstStep} isLastStep={isLastStep} progress={progress}
+              onNext={nextStep} onPrev={prevStep} onFinish={handleFinish}
+            />
+            {/* AR preview button — native only */}
+            {Platform.OS !== 'web' && (
+              <View style={styles.previewSection}>
+                <TouchableOpacity
+                  style={styles.previewBtn}
+                  onPress={() => { setUnityError(null); setShowPreview(true); }}
+                >
+                  <Text style={styles.previewBtnText}>Try AR Preview</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </>
         )}
       </ScrollView>
     </SafeAreaView>
@@ -288,4 +370,19 @@ const styles = StyleSheet.create({
   errorBox: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
   errorText: { color: '#C9748F', fontSize: 15, textAlign: 'center' },
   retryText: { color: '#888', textDecorationLine: 'underline', fontSize: 14 },
+  previewSection: { alignItems: 'center', paddingHorizontal: 24, paddingBottom: 24 },
+  previewBtn: {
+    backgroundColor: '#C9748F',
+    paddingHorizontal: 32, paddingVertical: 14,
+    borderRadius: 28,
+  },
+  previewBtnText: { color: '#fff', fontSize: 15, fontWeight: '600' },
+  unityErrorBanner: {
+    position: 'absolute', bottom: 40, left: 24, right: 24,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    borderRadius: 12, padding: 16,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+  },
+  unityErrorText: { color: '#fff', fontSize: 13, flex: 1 },
+  unityErrorDismiss: { color: '#C9748F', fontSize: 13, fontWeight: '600', marginLeft: 12 },
 });

@@ -15,12 +15,14 @@
     },
     "ios": {
       "supportsTablet": false,
+      "bundleIdentifier": "com.glamguide.app",
       "infoPlist": {
         "NSCameraUsageDescription": "Glam Guide uses your camera so you can follow makeup steps while looking at yourself.",
         "NSMicrophoneUsageDescription": "Microphone access may be used for voice input in future updates."
       }
     },
     "android": {
+      "package": "com.glamguide.app",
       "adaptiveIcon": {
         "backgroundColor": "#FFF8FA"
       },
